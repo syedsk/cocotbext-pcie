@@ -29,3 +29,4 @@ from .pcie import PcieCapability, PcieExtendedCapability
 from .msi import MsiCapability, MsixCapability
 from .pm import PmCapability
 from .aer import AerExtendedCapability
+from .sriov import SriovExtendedCapability

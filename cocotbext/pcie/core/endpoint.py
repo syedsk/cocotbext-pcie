@@ -187,6 +187,9 @@ class MemoryEndpoint(Endpoint):
 
         mem = None
         self.configure_bar(self.bar_ptr, size, ext, prefetch, io)
+        # SR-IOV PF: mirror the BAR into the VF BARs (VF size = PF size / 4)
+        if getattr(self, "is_pf", False):
+            self.sriov_cap.sriov_configure_bar(self.bar_ptr, size//4, ext, prefetch, io)
         if not read and not write:
             mem = mmap.mmap(-1, size)
             self.regions[self.bar_ptr] = mem

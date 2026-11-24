@@ -23,6 +23,7 @@ THE SOFTWARE.
 """
 
 import logging
+import struct
 
 from .endpoint import Endpoint
 from .port import SimPort
@@ -116,6 +117,18 @@ class Device:
         """Bind the QEMU cosim sockets (only with port=CosimPort())."""
         self.upstream_port.start_cosim_server(hostname)
 
+    async def _sriov_vf_enable(self, f, tlp):
+        # SR-IOV Control write with VF Enable set: let the PF create its VFs.
+        # Assumes the SR-IOV capability is the first extended capability (0x100):
+        # Control at dword 0x42, NumVFs at dword 0x44.
+        if not hasattr(f, "create_vf"):
+            return
+        if tlp.fmt_type == TlpType.CFG_WRITE_0 and (tlp.address >> 2) == 0x42 and tlp.first_be & 0x9:
+            data, = struct.unpack('<L', tlp.get_data())
+            if data & 0x1:
+                num_vf = await f.ext_capabilities.read_register(0x44)
+                await f.create_vf(num_vf, f._pcie_id, f.function_num)
+
     async def upstream_recv(self, tlp):
         self.log.debug("Got downstream TLP: %r", tlp)
         assert tlp.check()
@@ -125,11 +138,16 @@ class Device:
             # capture address information
             self.bus_num = tlp.completer_id.bus
 
-        # pass TLP to function
+        # pass TLP to function (or to one of its SR-IOV virtual functions)
         for f in self.functions:
             if f.match_tlp(tlp):
+                await self._sriov_vf_enable(f, tlp)
                 await f.upstream_recv(tlp)
                 return
+            for vf in getattr(f, "virt_functions", []):
+                if vf.match_tlp(tlp):
+                    await vf.upstream_recv(tlp)
+                    return
 
         tlp.release_fc()
 
