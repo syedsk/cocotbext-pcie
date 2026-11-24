@@ -44,6 +44,9 @@ class Endpoint(Function):
 
         self.pcie_device_type = 0
 
+        # per-BAR async write callbacks: region -> handler(addr, data, function_num)
+        self.region_write_handlers = {}
+
     """
     Endpoint (type 0) config space
 
@@ -210,6 +213,14 @@ class MemoryEndpoint(Endpoint):
     def add_prefetchable_mem_region(self, size, read=None, write=None):
         return self.add_region(size, read, write, True, True)
 
+    def register_region_write_handler(self, region, func):
+        """Register an async callback fired after `region`'s BAR is written.
+        Callback signature: async def handler(addr, data, function_num)"""
+        self.region_write_handlers[region] = func
+
+    def init_mem_region(self, region, addr, data):
+        self.regions[region][addr:addr+len(data)] = data
+
     async def read_region(self, region, addr, length):
         if not self.regions[region]:
             raise Exception("Invalid region")
@@ -323,7 +334,7 @@ class MemoryEndpoint(Endpoint):
         await self.send(cpl)
 
     async def handle_mem_read_tlp(self, tlp):
-        self.log.info("Memory read, address 0x%08x, length %d, BE 0x%x/0x%x, tag %d",
+        self.log.debug("Memory read, address 0x%08x, length %d, BE 0x%x/0x%x, tag %d",
                 tlp.address, tlp.length, tlp.first_be, tlp.last_be, tlp.tag)
 
         bar = self.match_bar(tlp.address)
@@ -342,7 +353,7 @@ class MemoryEndpoint(Endpoint):
 
         # check for 4k boundary crossing
         if tlp.length*4 > 0x1000 - (addr & 0xfff):
-            print("Request crossed 4k boundary, discarding request")
+            self.log.warning("Request crossed 4k boundary, discarding request")
             return
 
         # perform read
@@ -378,8 +389,14 @@ class MemoryEndpoint(Endpoint):
             n += cpl_dw_length*4 - (addr & 3)
             addr += cpl_dw_length*4 - (addr & 3)
 
+    async def _write_region_notify(self, region, addr, data):
+        await self.write_region(region, addr, data)
+        handler = self.region_write_handlers.get(region)
+        if handler is not None:
+            await handler(addr, data, self.function_num)
+
     async def handle_mem_write_tlp(self, tlp):
-        self.log.info("Memory write, address 0x%08x, length %d, BE 0x%x/0x%x",
+        self.log.debug("Memory write, address 0x%08x, length %d, BE 0x%x/0x%x",
                 tlp.address, tlp.length, tlp.first_be, tlp.last_be)
 
         bar = self.match_bar(tlp.address)
@@ -409,7 +426,7 @@ class MemoryEndpoint(Endpoint):
                     start_offset = offset
             else:
                 if start_offset is not None and offset != start_offset:
-                    await self.write_region(region, addr+start_offset, data[start_offset:offset])
+                    await self._write_region_notify(region, addr+start_offset, data[start_offset:offset])
                 start_offset = None
 
             offset += 1
@@ -430,12 +447,12 @@ class MemoryEndpoint(Endpoint):
                         start_offset = offset
                 else:
                     if start_offset is not None and offset != start_offset:
-                        await self.write_region(region, addr+start_offset, data[start_offset:offset])
+                        await self._write_region_notify(region, addr+start_offset, data[start_offset:offset])
                     start_offset = None
 
                 offset += 1
 
         if start_offset is not None and offset != start_offset:
-            await self.write_region(region, addr+start_offset, data[start_offset:offset])
+            await self._write_region_notify(region, addr+start_offset, data[start_offset:offset])
 
         # memory writes are posted, so don't send a completion
