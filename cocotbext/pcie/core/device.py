@@ -32,7 +32,7 @@ from .utils import PcieId
 
 class Device:
     """PCIe device, container for multiple functions"""
-    def __init__(self, eps=None, *args, **kwargs):
+    def __init__(self, eps=None, *args, port=None, **kwargs):
 
         self._bus_num = 0
 
@@ -44,7 +44,10 @@ class Device:
         self.functions = []
         self.upstream_port = None
 
-        self.set_port(SimPort(fc_init=[[64, 1024, 64, 64, 0, 0]]*8))
+        # default SimPort link; pass port=CosimPort() to attach directly to QEMU
+        if port is None:
+            port = SimPort(fc_init=[[64, 1024, 64, 64, 0, 0]]*8)
+        self.set_port(port)
 
         if eps:
             try:
@@ -108,6 +111,10 @@ class Device:
 
     def connect(self, port):
         self.upstream_port.connect(port)
+
+    def start_cosim_server(self, hostname):
+        """Bind the QEMU cosim sockets (only with port=CosimPort())."""
+        self.upstream_port.start_cosim_server(hostname)
 
     async def upstream_recv(self, tlp):
         self.log.debug("Got downstream TLP: %r", tlp)
